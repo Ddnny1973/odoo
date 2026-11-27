@@ -35,6 +35,13 @@ class WhatsappQR(models.Model):
     api_token = fields.Char(
         'Token de la API', groups='base.group_system',
         help="Mismo valor que WPP_QR_TOKEN del contenedor de WhatsApp. Sin token no se entrega ningún QR.")
+    acceso_mcp_id = fields.Integer(
+        'Acceso MCP (id)', groups='base.group_system', copy=False,
+        help="Id del acceso de esta cuenta en la tabla mcp_accesos del MCP de WhatsApp. Lo crea el administrador "
+             "con acceso.sh (crear) y se anota aqui. Cada vez que el usuario regenera su token, este valor pasa "
+             "a ser el id del acceso nuevo (el anterior queda revocado).")
+    mcp_ultima_rotacion = fields.Datetime(
+        'Última rotación del token MCP', groups='base.group_system', readonly=True, copy=False)
     # Calculados al leer (no se guardan): el QR y el estado nunca quedan en la base de datos de Odoo.
     qr_code = fields.Text('QR Code', compute='_compute_qr_code')
     logs_preview = fields.Text('Estado de la sesión', compute='_compute_logs_preview')
@@ -81,6 +88,52 @@ class WhatsappQR(models.Model):
         except Exception as e:  # noqa: BLE001
             _logger.warning('whatsapp.qr %s: no se pudo consultar la API: %s', self.name, e)
             raise ValueError('No se pudo conectar con el contenedor (¿está encendido y en la misma red?).')
+
+    # ------------------------------------------------------------------ token del MCP (conexión con Claude)
+    def _mcp_config(self):
+        """Parámetros del sistema (solo los lee un administrador; el portal los usa con sudo en el servidor):
+        whatsapp_qr.mcp_public_url  URL pública del conector que se muestra al usuario.
+        whatsapp_qr.mcp_rotar_url   endpoint de rotación del MCP (red privada, nunca internet).
+        whatsapp_qr.mcp_admin_token mismo valor que ADMIN_ROTATE_TOKEN del MCP."""
+        icp = self.env['ir.config_parameter'].sudo()
+        return {
+            'mcp_url': icp.get_param('whatsapp_qr.mcp_public_url')
+                       or 'https://mcp-whatsapp.gestorconsultoria.com.co/mcp',
+            'rotar_url': icp.get_param('whatsapp_qr.mcp_rotar_url') or 'http://10.0.0.6:8044/admin/rotar-acceso',
+            'admin_token': icp.get_param('whatsapp_qr.mcp_admin_token') or '',
+        }
+
+    def _rotar_token_mcp(self):
+        """Pide al MCP un token nuevo para el acceso de esta cuenta y revoca el anterior. Devuelve el token
+        nuevo (en claro, una sola vez: en el MCP solo queda su hash). Lanza ValueError con un mensaje legible.
+        Debe llamarse sobre un registro que ya se comprobó que es del usuario (ver el controlador)."""
+        self.ensure_one()
+        cfg = self._mcp_config()
+        if not self.acceso_mcp_id:
+            raise ValueError('Tu cuenta todavía no tiene acceso al MCP. Pídeselo al administrador.')
+        if len(cfg['admin_token']) < 32:
+            raise ValueError('La rotación de tokens aún no está configurada. Avisa al administrador.')
+        ultima = self.mcp_ultima_rotacion
+        if ultima and (fields.Datetime.now() - ultima).total_seconds() < 20:
+            raise ValueError('Espera unos segundos antes de generar otro token.')
+        req = urllib.request.Request(
+            cfg['rotar_url'], data=json.dumps({'acceso_id': self.acceso_mcp_id}).encode(), method='POST',
+            headers={'Content-Type': 'application/json', 'X-Admin-Token': cfg['admin_token']})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                datos = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise ValueError('Tu acceso ya estaba revocado o no existe. Pídele al administrador que lo recree.')
+            if e.code in (401, 503):
+                raise ValueError('La rotación no está bien configurada en el servidor. Avisa al administrador.')
+            raise ValueError(f'El servicio respondió {e.code}.')
+        except Exception as e:  # noqa: BLE001
+            _logger.warning('whatsapp.qr %s: no se pudo rotar el token MCP: %s', self.name, e)
+            raise ValueError('No se pudo conectar con el servicio MCP.')
+        self.write({'acceso_mcp_id': datos['nuevo_id'], 'mcp_ultima_rotacion': fields.Datetime.now()})
+        _logger.info('whatsapp.qr %s: token MCP rotado (acceso nuevo %s)', self.name, datos['nuevo_id'])
+        return datos['token']
 
     # ------------------------------------------------------------------ interfaz usada por el portal
     def _get_qr(self):

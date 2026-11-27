@@ -81,6 +81,43 @@
                     </div>
                 </div>
             </div>
+            <div class="o_portal_my_doc_table mt-4" id="mcp_card_wrap" t-att-data-servicio="qr.name">
+                <div class="card mb-4">
+                    <div class="card-header bg-success text-white">
+                        <h5 class="mb-0">Conexión con Claude (MCP)</h5>
+                    </div>
+                    <div class="card-body">
+                        <t t-if="not tiene_acceso_mcp">
+                            <p class="mb-0">Tu cuenta todavía no tiene acceso al conector de Claude. Pídeselo al administrador.</p>
+                        </t>
+                        <t t-else="">
+                            <p>Con este conector, Claude puede consultar los chats de tu WhatsApp. Genera un token, cópialo y pégalo en Claude. Puedes generar uno nuevo cuando quieras: el anterior deja de funcionar en segundos.</p>
+                            <p class="mb-1"><b>URL del conector</b></p>
+                            <div class="input-group mb-3">
+                                <input id="mcp_url_input" type="text" class="form-control" readonly="readonly" t-att-value="mcp_url"/>
+                                <button class="btn btn-secondary" id="mcp_copiar_url" type="button">Copiar</button>
+                            </div>
+                            <button class="btn btn-warning" id="mcp_rotar_btn" type="button">Generar nuevo token</button>
+                            <div id="mcp_error_msg" style="display:none; color:red; margin-top:10px; font-weight:bold;"></div>
+                            <div id="mcp_resultado" style="display:none;" class="mt-3">
+                                <div class="alert alert-warning" role="alert">
+                                    Este token se muestra <b>una sola vez</b>. Cópialo ahora. Si lo pierdes, genera otro (el anterior dejará de funcionar y tendrás que actualizarlo en cada programa donde lo uses).
+                                </div>
+                                <p class="mb-1"><b>Tu token</b></p>
+                                <div class="input-group mb-3">
+                                    <input id="mcp_token_input" type="text" class="form-control" readonly="readonly"/>
+                                    <button class="btn btn-secondary" id="mcp_copiar_token" type="button">Copiar</button>
+                                </div>
+                                <p class="mb-1"><b>Claude Code</b> (terminal):</p>
+                                <pre id="mcp_cmd_claude_code" style="white-space: pre-wrap; word-break: break-all;"></pre>
+                                <p class="mb-1"><b>Claude Desktop / claude.ai:</b> Configuración → Conectores → Añadir conector personalizado. En la URL pon la de arriba y, en las cabeceras, <code>Authorization</code> con el valor <code>Bearer</code>, un espacio y tu token.</p>
+                                <p class="mb-1 mt-3"><b>opencode</b> (<code>opencode.json</code>):</p>
+                                <pre id="mcp_cmd_opencode" style="white-space: pre-wrap; word-break: break-all;"></pre>
+                            </div>
+                        </t>
+                    </div>
+                </div>
+            </div>
             <script type="text/javascript">
                 //<![CDATA[
                 function initWhatsappQR() {
@@ -203,6 +240,46 @@
                                 reset();
                             })
                             .catch(function(err) { showError(err.message || String(err)); reset(); });
+                    }
+
+                    // ---- Conexión con Claude (token del MCP) ----
+                    function copiarDe(id, btn) {
+                        var el = document.getElementById(id);
+                        if (!el) return;
+                        var texto = el.value;
+                        function listo() { var t = btn.textContent; btn.textContent = 'Copiado'; setTimeout(function(){ btn.textContent = t; }, 1500); }
+                        if (navigator.clipboard && navigator.clipboard.writeText) {
+                            navigator.clipboard.writeText(texto).then(listo);
+                        } else { el.select(); document.execCommand('copy'); listo(); }
+                    }
+                    var rotBtn = document.getElementById('mcp_rotar_btn');
+                    if (rotBtn) {
+                        document.getElementById('mcp_copiar_url').addEventListener('click', function() { copiarDe('mcp_url_input', this); });
+                        document.getElementById('mcp_copiar_token').addEventListener('click', function() { copiarDe('mcp_token_input', this); });
+                        rotBtn.addEventListener('click', function() {
+                            if (!window.confirm('Se generará un token nuevo y el actual dejará de funcionar. ¿Continuar?')) return;
+                            var errEl = document.getElementById('mcp_error_msg');
+                            errEl.style.display = 'none';
+                            rotBtn.disabled = true; rotBtn.textContent = 'Generando...';
+                            jsonRpc('/my/whatsapp_qr/' + qr_id + '/rotar_token')
+                                .then(function(data) {
+                                    if (!data || data.error) { throw new Error((data && data.error) || 'Respuesta vacía'); }
+                                    var url = data.mcp_url, token = data.token;
+                                    // Nombre del conector por servicio (wppapi_9001 -> whatsapp-9001) para que dos cuentas
+                                    // de una misma persona, o la propia, no choquen con otro conector llamado "whatsapp".
+                                    var servicio = (document.getElementById('mcp_card_wrap').dataset.servicio || '').replace(/^wppapi_?/, '');
+                                    var nombreMcp = servicio ? 'whatsapp-' + servicio : 'whatsapp';
+                                    document.getElementById('mcp_token_input').value = token;
+                                    document.getElementById('mcp_cmd_claude_code').textContent =
+                                        'claude mcp add --scope user --transport http ' + nombreMcp + ' ' + url + ' --header "Authorization: Bearer ' + token + '"';
+                                    document.getElementById('mcp_cmd_opencode').textContent = JSON.stringify(
+                                        {mcp: {servers: {[nombreMcp]: {type: 'remote', url: url, oauth: false,
+                                                           headers: {Authorization: 'Bearer ' + token}}}}}, null, 2);
+                                    document.getElementById('mcp_resultado').style.display = 'block';
+                                })
+                                .catch(function(err) { errEl.textContent = 'Error: ' + (err.message || err); errEl.style.display = 'block'; })
+                                .then(function() { rotBtn.disabled = false; rotBtn.textContent = 'Generar nuevo token'; });
+                        });
                     }
 
                     // Timestamps iniciales — confirma que el script ejecutó

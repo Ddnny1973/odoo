@@ -30,7 +30,22 @@ class WhatsappQRPortal(http.Controller):
             'qr': qr,
             'qr_code': qr._get_qr(),
             'estado': qr._get_estado(),
+            'tiene_acceso_mcp': bool(qr.acceso_mcp_id),
+            'mcp_url': qr._mcp_config()['mcp_url'],
         })
+
+    @http.route(['/my/whatsapp_qr/<int:qr_id>/rotar_token'], type='json', auth='user', website=True)
+    def portal_whatsapp_qr_rotar_token(self, qr_id, **kw):
+        """Genera un token nuevo del MCP para la cuenta del usuario (y revoca el anterior). La cuenta sale del
+        registro del usuario, nunca de la petición."""
+        qr = self._mi_servicio(qr_id)
+        if not qr:
+            return {'error': 'No autorizado'}
+        try:
+            token = qr._rotar_token_mcp()
+        except ValueError as e:
+            return {'error': str(e)}
+        return {'token': token, 'mcp_url': qr._mcp_config()['mcp_url']}
 
     @http.route(['/my/whatsapp_qr/<int:qr_id>/update_qr'], type='json', auth='user', website=True)
     def portal_whatsapp_qr_update_qr(self, qr_id, **kw):
