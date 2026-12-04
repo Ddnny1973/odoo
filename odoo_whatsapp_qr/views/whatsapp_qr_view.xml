@@ -19,6 +19,11 @@
                         <field name="api_url" placeholder="http://wppapi_ejemplo:3000"/>
                         <field name="api_token" password="True"/>
                     </group>
+                    <group string="Conexión con Claude - MCP (solo administradores)" groups="base.group_system">
+                        <!-- Lo llena alta-cuenta.sh y lo cambia la rotación del portal; no se edita a mano. -->
+                        <field name="acceso_mcp_id" readonly="1"/>
+                        <field name="mcp_ultima_rotacion"/>
+                    </group>
                     <group string="Código QR de Vinculación">
                         <field name="qr_code" widget="text" nolabel="1" style="min-height: 400px; font-size: 10px; white-space: pre; font-family: 'Courier New', monospace; line-height: 0.9; letter-spacing: 2px; background-color: #f8f8f8; padding: 20px;"/>
                     </group>

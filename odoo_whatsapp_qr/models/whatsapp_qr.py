@@ -2,27 +2,41 @@
 import json
 import logging
 import re
+import secrets
+import socket
 import urllib.error
 import urllib.request
 
-from odoo import fields, models
+from odoo import api, fields, models
 
 _logger = logging.getLogger(__name__)
 
 # Frases que el JavaScript del portal reconoce como "no hay QR que dibujar" (ver displayQR en la plantilla).
 SIN_QR = 'QR no encontrado'
 
+# Nombre provisional de un registro nuevo: al guardar se cambia por wppapi_<id> (ver create).
+PROVISIONAL = 'nuevo-'
+
+
+class ServicioEnPreparacion(ValueError):
+    """El contenedor de la cuenta todavía no existe (su nombre no resuelve en la red de Docker): el alta está
+    pendiente de la aprobación del dueño (alta-cuenta.sh)."""
+
 
 class WhatsappQR(models.Model):
     _name = 'whatsapp.qr'
     _description = 'WhatsApp QR vinculación'
 
-    name = fields.Char('Nombre del servicio', required=True)
+    name = fields.Char(
+        'Nombre del servicio', required=True, copy=False,
+        default=lambda self: f'{PROVISIONAL}{secrets.token_hex(4)}',
+        help="Déjalo como viene: al guardar queda wppapi_<id del registro>, que es el nombre del contenedor que "
+             "crea alta-cuenta.sh. Solo se escribe a mano para cuentas antiguas (p. ej. wppapi_mb).")
     phone_number = fields.Char('Número de teléfono', required=True)
     user_id = fields.Many2one('res.users', string='Usuario Odoo', required=True)
     fuente = fields.Selection(
         [('api', 'API del contenedor (recomendado)'), ('docker', 'Logs de Docker (legado)')],
-        string='Cómo se obtiene el QR', default='docker', required=True, groups='base.group_system',
+        string='Cómo se obtiene el QR', default='api', required=True, groups='base.group_system',
         help="API: Odoo pide el QR por HTTP al contenedor de WhatsApp (GET /qr con token); no necesita "
              "el socket de Docker. Docker (legado): lee los logs del contenedor con el socket de Docker; "
              "solo para contenedores que aun no tienen /qr (p. ej. wppapi_mb) y se puede retirar cuando "
@@ -34,7 +48,16 @@ class WhatsappQR(models.Model):
              "http://<nombre del servicio>:3000.")
     api_token = fields.Char(
         'Token de la API', groups='base.group_system',
-        help="Mismo valor que WPP_QR_TOKEN del contenedor de WhatsApp. Sin token no se entrega ningún QR.")
+        help="Mismo valor que WPP_QR_TOKEN del contenedor de WhatsApp. Sin token no se entrega ningún QR. "
+             "En una cuenta nueva se genera solo al guardar y alta-cuenta.sh lo pasa al contenedor.")
+    acceso_mcp_id = fields.Integer(
+        'Acceso MCP (id)', groups='base.group_system', copy=False,
+        help="Id del acceso de esta cuenta en la tabla mcp_accesos del MCP de WhatsApp. No se escribe a mano: "
+             "lo llena alta-cuenta.sh (crea el acceso sin que nadie vea el token) y el usuario genera su token "
+             "desde el portal. Cada vez que lo regenera, este valor pasa a ser el id del acceso nuevo (el "
+             "anterior queda revocado). Un id equivocado daría al usuario acceso a otra cuenta.")
+    mcp_ultima_rotacion = fields.Datetime(
+        'Última rotación del token MCP', groups='base.group_system', readonly=True, copy=False)
     # Calculados al leer (no se guardan): el QR y el estado nunca quedan en la base de datos de Odoo.
     qr_code = fields.Text('QR Code', compute='_compute_qr_code')
     logs_preview = fields.Text('Estado de la sesión', compute='_compute_logs_preview')
@@ -43,6 +66,25 @@ class WhatsappQR(models.Model):
         ('unique_phone', 'unique(phone_number)', 'El número de teléfono no puede repetirse.'),
         ('unique_service', 'unique(name)', 'El nombre del servicio no puede repetirse.'),
     ]
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        """Alta de una cuenta nueva: con el nombre provisional, el registro queda como wppapi_<id>, con
+        URL http://wppapi_<id>:3000 y un token de QR aleatorio. Odoo no despliega nada: el contenedor lo crea el
+        dueño con alta-cuenta.sh <id>, que lee estos datos. Lo que el administrador escriba a mano se respeta."""
+        for vals in vals_list:
+            if (vals.get('fuente') or 'api') == 'api' and not vals.get('api_token'):
+                vals['api_token'] = secrets.token_hex(32)
+        records = super().create(vals_list)
+        for rec in records.sudo():
+            if not rec.name.startswith(PROVISIONAL):
+                continue
+            nombre = f'wppapi_{rec.id}'
+            cambios = {'name': nombre}
+            if rec.fuente == 'api' and not rec.api_url:
+                cambios['api_url'] = f'http://{nombre}:3000'
+            rec.write(cambios)
+        return records
 
     def _compute_qr_code(self):
         for record in self:
@@ -78,9 +120,62 @@ class WhatsappQR(models.Model):
             if e.code == 503:
                 raise ValueError('El contenedor no tiene configurado WPP_QR_TOKEN.')
             raise ValueError(f'El contenedor respondió {e.code}.')
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, socket.gaierror):
+                # El nombre del contenedor no existe en la red: el alta aún no se aprobó (o falta la red wpp_net).
+                _logger.info('whatsapp.qr %s: el contenedor no resuelve (%s); servicio en preparación', self.name, e)
+                raise ServicioEnPreparacion('Servicio en preparación.')
+            _logger.warning('whatsapp.qr %s: no se pudo consultar la API: %s', self.name, e)
+            raise ValueError('No se pudo conectar con el contenedor (¿está encendido y en la misma red?).')
         except Exception as e:  # noqa: BLE001
             _logger.warning('whatsapp.qr %s: no se pudo consultar la API: %s', self.name, e)
             raise ValueError('No se pudo conectar con el contenedor (¿está encendido y en la misma red?).')
+
+    # ------------------------------------------------------------------ token del MCP (conexión con Claude)
+    def _mcp_config(self):
+        """Parámetros del sistema (solo los lee un administrador; el portal los usa con sudo en el servidor):
+        whatsapp_qr.mcp_public_url  URL pública del conector que se muestra al usuario.
+        whatsapp_qr.mcp_rotar_url   endpoint de rotación del MCP (red privada, nunca internet).
+        whatsapp_qr.mcp_admin_token mismo valor que ADMIN_ROTATE_TOKEN del MCP."""
+        icp = self.env['ir.config_parameter'].sudo()
+        return {
+            'mcp_url': icp.get_param('whatsapp_qr.mcp_public_url')
+                       or 'https://mcp-whatsapp.gestorconsultoria.com.co/mcp',
+            'rotar_url': icp.get_param('whatsapp_qr.mcp_rotar_url') or 'http://10.0.0.6:8044/admin/rotar-acceso',
+            'admin_token': icp.get_param('whatsapp_qr.mcp_admin_token') or '',
+        }
+
+    def _rotar_token_mcp(self):
+        """Pide al MCP un token nuevo para el acceso de esta cuenta y revoca el anterior. Devuelve el token
+        nuevo (en claro, una sola vez: en el MCP solo queda su hash). Lanza ValueError con un mensaje legible.
+        Debe llamarse sobre un registro que ya se comprobó que es del usuario (ver el controlador)."""
+        self.ensure_one()
+        cfg = self._mcp_config()
+        if not self.acceso_mcp_id:
+            raise ValueError('El acceso al MCP se activa junto con tu servicio de WhatsApp; todavía está en preparación.')
+        if len(cfg['admin_token']) < 32:
+            raise ValueError('La rotación de tokens aún no está configurada. Avisa al administrador.')
+        ultima = self.mcp_ultima_rotacion
+        if ultima and (fields.Datetime.now() - ultima).total_seconds() < 20:
+            raise ValueError('Espera unos segundos antes de generar otro token.')
+        req = urllib.request.Request(
+            cfg['rotar_url'], data=json.dumps({'acceso_id': self.acceso_mcp_id}).encode(), method='POST',
+            headers={'Content-Type': 'application/json', 'X-Admin-Token': cfg['admin_token']})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                datos = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise ValueError('Tu acceso ya estaba revocado o no existe. Pídele al administrador que lo recree.')
+            if e.code in (401, 503):
+                raise ValueError('La rotación no está bien configurada en el servidor. Avisa al administrador.')
+            raise ValueError(f'El servicio respondió {e.code}.')
+        except Exception as e:  # noqa: BLE001
+            _logger.warning('whatsapp.qr %s: no se pudo rotar el token MCP: %s', self.name, e)
+            raise ValueError('No se pudo conectar con el servicio MCP.')
+        self.write({'acceso_mcp_id': datos['nuevo_id'], 'mcp_ultima_rotacion': fields.Datetime.now()})
+        _logger.info('whatsapp.qr %s: token MCP rotado (acceso nuevo %s)', self.name, datos['nuevo_id'])
+        return datos['token']
 
     # ------------------------------------------------------------------ interfaz usada por el portal
     def _get_qr(self):
@@ -90,6 +185,8 @@ class WhatsappQR(models.Model):
         if self.fuente == 'api':
             try:
                 datos = self._consultar_api()
+            except ServicioEnPreparacion:
+                return f'{SIN_QR}: el servicio está en preparación.'
             except ValueError as e:
                 return f'Error: {e}'
             if datos.get('estado') == 'listo':
@@ -104,6 +201,10 @@ class WhatsappQR(models.Model):
         if self.fuente == 'api':
             try:
                 d = self._consultar_api()
+            except ServicioEnPreparacion:
+                return ('Estado: Servicio en preparación.\n'
+                        'Tu WhatsApp todavía se está activando. Cuando esté listo, aquí aparecerá el código QR '
+                        'para vincularlo. Vuelve a entrar más tarde o pulsa «Actualizar estado».')
             except ValueError as e:
                 return f'Error: {e}'
             textos = {

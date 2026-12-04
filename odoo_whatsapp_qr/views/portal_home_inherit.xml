@@ -25,7 +25,6 @@
                                     <td><t t-esc="qr.name"/></td>
                                     <td>
                                         <a t-att-href="'/my/whatsapp_qr/%d' % qr.id" class="btn btn-primary btn-sm">Ver Detalle</a>
-                                        <a t-att-href="'/my/whatsapp_qr/%d/ejecutar_consola' % qr.id" class="btn btn-success btn-sm ml-2">Ejecutar Consola</a>
                                     </td>
                                 </tr>
                             </t>
