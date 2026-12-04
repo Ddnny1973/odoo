@@ -20,7 +20,8 @@
                         <field name="api_token" password="True"/>
                     </group>
                     <group string="Conexión con Claude - MCP (solo administradores)" groups="base.group_system">
-                        <field name="acceso_mcp_id"/>
+                        <!-- Lo llena alta-cuenta.sh y lo cambia la rotación del portal; no se edita a mano. -->
+                        <field name="acceso_mcp_id" readonly="1"/>
                         <field name="mcp_ultima_rotacion"/>
                     </group>
                     <group string="Código QR de Vinculación">

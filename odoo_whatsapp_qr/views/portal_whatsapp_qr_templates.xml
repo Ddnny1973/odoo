@@ -88,7 +88,7 @@
                     </div>
                     <div class="card-body">
                         <t t-if="not tiene_acceso_mcp">
-                            <p class="mb-0">Tu cuenta todavía no tiene acceso al conector de Claude. Pídeselo al administrador.</p>
+                            <p class="mb-0">El acceso al conector de Claude se activa junto con tu servicio de WhatsApp. Si tu servicio ya está activo y no ves esta opción, avisa al administrador.</p>
                         </t>
                         <t t-else="">
                             <p>Con este conector, Claude puede consultar los chats de tu WhatsApp. Genera un token, cópialo y pégalo en Claude. Puedes generar uno nuevo cuando quieras: el anterior deja de funcionar en segundos.</p>
