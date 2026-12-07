@@ -2,7 +2,7 @@
 # Módulo Odoo para mostrar el QR de WhatsApp
 {
     'name': 'WhatsApp QR Connector',
-    'version': '1.5',
+    'version': '1.6',
     'summary': 'Permite mostrar el QR de vinculación de WhatsApp desde Odoo',
     'author': 'Tu Nombre',
     'category': 'Tools',

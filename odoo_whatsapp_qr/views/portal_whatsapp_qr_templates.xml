@@ -137,6 +137,12 @@
                                         <option value="todo">Todos, menos los que yo excluya</option>
                                     </select>
                                     <span class="small text-muted" id="priv_modo_estado"></span>
+                                    <div id="priv_modo_confirm" class="alert alert-warning mt-2 mb-0" style="display:none;">
+                                        <p class="mb-1" id="priv_modo_aviso"></p>
+                                        <p class="small mb-2">No se borra nada de lo que ya está guardado, y las marcas de cada chat se conservan. Puedes volver a cambiarlo cuando quieras.</p>
+                                        <button type="button" class="btn btn-sm btn-primary" id="priv_modo_si">Confirmar</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary ms-1" id="priv_modo_no">Cancelar</button>
+                                    </div>
                                 </div>
                                 <div class="col-md-6">
                                     <label for="priv_resp" class="form-label"><b>Dónde se devuelve la transcripción</b></label>
@@ -355,6 +361,7 @@
                     var qrId = parseInt(wrap.dataset.qrId);
                     var base = '/my/whatsapp_qr/' + qrId + '/privacidad';
                     var chats = [];
+                    var modoActual = 'lista_blanca';
 
                     function rpc(url, params) {
                         return fetch(url, {
@@ -427,7 +434,9 @@
                         rpc(base)
                             .then(function(d) {
                                 chats = d.chats || [];
+                                modoActual = d.guardado_modo;
                                 document.getElementById('priv_modo').value = d.guardado_modo;
+                                cerrarConfirmacion();
                                 document.getElementById('priv_resp').value = d.respuestas_modo;
                                 document.getElementById('priv_info').textContent =
                                     (d.total_activos != null ? d.total_activos + ' chats activos' : '') + (chats.length ? '' : ' (ninguno)');
@@ -439,18 +448,27 @@
                     }
                     document.getElementById('priv_cargar').addEventListener('click', cargar);
                     document.getElementById('priv_filtro').addEventListener('input', pintar);
-                    document.getElementById('priv_modo').addEventListener('change', function() {
-                        var sel = this, nuevo = sel.value;
-                        var aviso = nuevo === 'todo'
-                            ? 'A partir de ahora se guardará todo lo nuevo de tus chats, salvo los que excluyas. ¿Continuar?'
-                            : 'A partir de ahora solo se guardarán los chats que elijas; de los demás no se guardará nada nuevo. ¿Continuar?';
-                        if (!window.confirm(aviso)) { cargar(); return; }
-                        var est = document.getElementById('priv_modo_estado');
-                        sel.disabled = true; error(''); est.textContent = 'Guardando…';
+                    var modoSel = document.getElementById('priv_modo');
+                    var modoCaja = document.getElementById('priv_modo_confirm');
+                    function cerrarConfirmacion() { modoCaja.style.display = 'none'; }
+                    modoSel.addEventListener('change', function() {
+                        var aviso = modoSel.value === 'todo'
+                            ? 'A partir de ahora se guardará todo lo nuevo de tus chats, salvo los que excluyas.'
+                            : 'A partir de ahora solo se guardarán los chats que elijas; de los demás no se guardará nada nuevo.';
+                        document.getElementById('priv_modo_aviso').textContent = aviso;
+                        document.getElementById('priv_modo_estado').textContent = '';
+                        modoCaja.style.display = 'block';
+                    });
+                    document.getElementById('priv_modo_no').addEventListener('click', function() {
+                        cerrarConfirmacion(); modoSel.value = modoActual;
+                    });
+                    document.getElementById('priv_modo_si').addEventListener('click', function() {
+                        var nuevo = modoSel.value, est = document.getElementById('priv_modo_estado');
+                        cerrarConfirmacion(); modoSel.disabled = true; error(''); est.textContent = 'Guardando…';
                         rpc(base + '/modo', {modo: nuevo})
-                            .then(function() { est.textContent = 'Listo'; return cargar(); })
+                            .then(function() { modoActual = nuevo; est.textContent = 'Listo'; return cargar(); })
                             .catch(function(err) { est.textContent = ''; error(err.message || String(err)); cargar(); })
-                            .then(function() { sel.disabled = false; });
+                            .then(function() { modoSel.disabled = false; });
                     });
                     document.getElementById('priv_resp').addEventListener('change', function() {
                         var sel = this, est = document.getElementById('priv_resp_estado');
