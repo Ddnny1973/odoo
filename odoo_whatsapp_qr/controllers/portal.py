@@ -32,7 +32,36 @@ class WhatsappQRPortal(http.Controller):
             'estado': qr._get_estado(),
             'tiene_acceso_mcp': bool(qr.acceso_mcp_id),
             'mcp_url': qr._mcp_config()['mcp_url'],
+            'privacidad_disponible': (qr.fuente == 'api' and (qr.name or '').startswith('wppapi_')),
         })
+
+    # ---- Privacidad: qué chats se guardan y dónde se devuelve la transcripción ----
+    # La cuenta sale del registro del usuario (_mi_servicio), nunca de la petición.
+    def _privacidad(self, qr_id, accion):
+        qr = self._mi_servicio(qr_id)
+        if not qr:
+            return {'error': 'No autorizado'}
+        try:
+            return accion(qr)
+        except ValueError as e:
+            return {'error': str(e)}
+
+    @http.route(['/my/whatsapp_qr/<int:qr_id>/privacidad'], type='json', auth='user', website=True)
+    def portal_whatsapp_qr_privacidad(self, qr_id, **kw):
+        return self._privacidad(qr_id, lambda qr: qr._privacidad_chats())
+
+    @http.route(['/my/whatsapp_qr/<int:qr_id>/privacidad/modo'], type='json', auth='user', website=True)
+    def portal_whatsapp_qr_privacidad_modo(self, qr_id, modo=None, **kw):
+        return self._privacidad(qr_id, lambda qr: qr._privacidad_modo(str(modo or '')))
+
+    @http.route(['/my/whatsapp_qr/<int:qr_id>/privacidad/respuestas'], type='json', auth='user', website=True)
+    def portal_whatsapp_qr_privacidad_respuestas(self, qr_id, modo=None, **kw):
+        return self._privacidad(qr_id, lambda qr: qr._privacidad_respuestas(str(modo or '')))
+
+    @http.route(['/my/whatsapp_qr/<int:qr_id>/privacidad/chat'], type='json', auth='user', website=True)
+    def portal_whatsapp_qr_privacidad_chat(self, qr_id, chat_id=None, modo=None, nombre=None, es_grupo=False, **kw):
+        return self._privacidad(qr_id, lambda qr: qr._privacidad_chat(
+            str(chat_id or ''), str(modo or ''), str(nombre or ''), bool(es_grupo)))
 
     @http.route(['/my/whatsapp_qr/<int:qr_id>/rotar_token'], type='json', auth='user', website=True)
     def portal_whatsapp_qr_rotar_token(self, qr_id, **kw):

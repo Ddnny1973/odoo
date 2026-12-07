@@ -5,6 +5,7 @@ import re
 import secrets
 import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from odoo import api, fields, models
@@ -176,6 +177,75 @@ class WhatsappQR(models.Model):
         self.write({'acceso_mcp_id': datos['nuevo_id'], 'mcp_ultima_rotacion': fields.Datetime.now()})
         _logger.info('whatsapp.qr %s: token MCP rotado (acceso nuevo %s)', self.name, datos['nuevo_id'])
         return datos['token']
+
+    # ------------------------------------------------------------------ privacidad: qué chats se guardan (portal)
+    # Odoo no habla con la base de WhatsApp: llama a los endpoints /admin/cuenta/* del servidor MCP con el mismo
+    # secreto que la rotación de tokens (whatsapp_qr.mcp_admin_token). La CUENTA sale siempre de este registro
+    # (nombre del servicio), nunca de lo que mande el navegador; el controlador ya comprobó que es del usuario.
+    def _cuenta_mcp(self):
+        """session_id de la cuenta en la base de WhatsApp: lo que va después de «wppapi_» en el nombre del servicio."""
+        self.ensure_one()
+        nombre = self.name or ''
+        if not nombre.startswith('wppapi_') or len(nombre) <= len('wppapi_'):
+            raise ValueError('Esta opción solo está disponible para servicios con nombre wppapi_<id>.')
+        return nombre[len('wppapi_'):]
+
+    def _admin_cuenta(self, ruta, datos=None, consulta=None, timeout=15):
+        """GET (datos=None) o POST a /admin/cuenta/<ruta> del MCP. Devuelve el JSON o lanza ValueError legible."""
+        self.ensure_one()
+        cfg = self._mcp_config()
+        if len(cfg['admin_token']) < 32:
+            raise ValueError('Esta opción aún no está configurada. Avisa al administrador.')
+        base = cfg['rotar_url'].rsplit('/admin/', 1)[0] + '/admin/cuenta'
+        cuenta = self._cuenta_mcp()
+        cabeceras = {'X-Admin-Token': cfg['admin_token']}
+        if datos is None:
+            qs = urllib.parse.urlencode({'cuenta': cuenta, **(consulta or {})})
+            req = urllib.request.Request(f'{base}/{ruta}?{qs}', headers=cabeceras)
+        else:
+            req = urllib.request.Request(
+                f'{base}/{ruta}', data=json.dumps({'cuenta': cuenta, **datos}).encode(), method='POST',
+                headers={**cabeceras, 'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            try:
+                mensaje = json.loads(e.read()).get('error')
+            except Exception:  # noqa: BLE001
+                mensaje = None
+            if e.code == 401:
+                raise ValueError('La conexión con el servicio no está bien configurada. Avisa al administrador.')
+            if e.code == 404:
+                raise ValueError('Tu servicio todavía no está activo para esta opción.')
+            if e.code in (502, 503) and mensaje:
+                raise ValueError(mensaje[:1].upper() + mensaje[1:] + '.')
+            raise ValueError(f'El servicio respondió {e.code}.')
+        except Exception as e:  # noqa: BLE001
+            _logger.warning('whatsapp.qr %s: no se pudo llamar a /admin/cuenta/%s: %s', self.name, ruta, e)
+            raise ValueError('No se pudo conectar con el servicio.')
+
+    def _privacidad_chats(self, dias=30):
+        """Chats activos en los últimos `dias` (en vivo desde WhatsApp) con su política y los dos modos de la cuenta."""
+        return self._admin_cuenta('chats', consulta={'dias': dias, 'limite': 200}, timeout=100)
+
+    def _privacidad_modo(self, modo):
+        if modo not in ('todo', 'lista_blanca'):
+            raise ValueError('Modo no válido.')
+        return self._admin_cuenta('modo-guardado', datos={'modo': modo})
+
+    def _privacidad_respuestas(self, modo):
+        if modo not in ('mismo_chat', 'chat_propio', 'ninguno'):
+            raise ValueError('Opción no válida.')
+        return self._admin_cuenta('respuestas', datos={'modo': modo})
+
+    def _privacidad_chat(self, chat_id, modo, nombre=None, es_grupo=False):
+        if modo not in ('completo', 'solo_metadatos', 'ignorar'):
+            raise ValueError('Opción no válida.')
+        if not chat_id:
+            raise ValueError('Falta el chat.')
+        return self._admin_cuenta('chat', datos={
+            'chat_id': chat_id, 'modo': modo, 'nombre': (nombre or '')[:200], 'es_grupo': bool(es_grupo)})
 
     # ------------------------------------------------------------------ interfaz usada por el portal
     def _get_qr(self):
