@@ -118,6 +118,48 @@
                     </div>
                 </div>
             </div>
+            <div class="o_portal_my_doc_table mt-4" id="privacidad_wrap" t-if="privacidad_disponible" t-att-data-qr-id="qr.id">
+                <div class="card mb-4">
+                    <div class="card-header bg-info text-white">
+                        <h5 class="mb-0">Privacidad: qué chats se guardan</h5>
+                    </div>
+                    <div class="card-body">
+                        <p>Tú decides qué conversaciones se guardan para que Claude pueda consultarlas y para transcribir tus audios. Los chats que no elijas no se guardan en nuestra base. Los nombres de tus chats solo se leen cuando pulsas el botón de abajo y no se almacenan, salvo los de los chats que elijas.</p>
+                        <div id="priv_error" style="display:none; color:red; margin-bottom:10px; font-weight:bold;"></div>
+                        <button class="btn btn-primary" id="priv_cargar" type="button">Cargar mis chats</button>
+                        <span class="small text-muted ms-2" id="priv_info"></span>
+                        <div id="priv_panel" style="display:none;" class="mt-3">
+                            <div class="row mb-3">
+                                <div class="col-md-6">
+                                    <label for="priv_modo" class="form-label"><b>Qué se guarda</b></label>
+                                    <select id="priv_modo" class="form-select">
+                                        <option value="lista_blanca">Solo los chats que yo elija (recomendado)</option>
+                                        <option value="todo">Todos, menos los que yo excluya</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="priv_resp" class="form-label"><b>Dónde se devuelve la transcripción</b></label>
+                                    <select id="priv_resp" class="form-select">
+                                        <option value="mismo_chat">En el mismo chat (la otra persona también la ve)</option>
+                                        <option value="chat_propio">Solo en mi chat «Mensajes a ti mismo»</option>
+                                        <option value="ninguno">No enviar nada al chat</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <input id="priv_filtro" type="text" class="form-control mb-2" placeholder="Buscar un chat por nombre"/>
+                            <div class="table-responsive" style="max-height:480px; overflow:auto;">
+                                <table class="table table-sm table-bordered mb-0">
+                                    <thead>
+                                        <tr><th>Chat</th><th>Tipo</th><th>Último mensaje</th><th>Qué se guarda de este chat</th></tr>
+                                    </thead>
+                                    <tbody id="priv_filas"></tbody>
+                                </table>
+                            </div>
+                            <p class="small text-muted mt-2 mb-0">Se muestran los chats con actividad en los últimos 30 días. Un cambio vale desde el siguiente mensaje; lo que ya estaba guardado no se borra.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
             <script type="text/javascript">
                 //<![CDATA[
                 function initWhatsappQR() {
@@ -300,6 +342,124 @@
                     document.addEventListener('DOMContentLoaded', initWhatsappQR);
                 } else {
                     initWhatsappQR();
+                }
+                //]]>
+            </script>
+            <script type="text/javascript" t-if="privacidad_disponible">
+                //<![CDATA[
+                function initPrivacidad() {
+                    var wrap = document.getElementById('privacidad_wrap');
+                    if (!wrap) return;
+                    var qrId = parseInt(wrap.dataset.qrId);
+                    var base = '/my/whatsapp_qr/' + qrId + '/privacidad';
+                    var chats = [];
+
+                    function rpc(url, params) {
+                        return fetch(url, {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({jsonrpc: '2.0', method: 'call', id: 1, params: params || {}})
+                        }).then(function(r) { return r.json(); }).then(function(resp) {
+                            if (resp.error) {
+                                throw new Error((resp.error.data && resp.error.data.message) || resp.error.message || 'Error');
+                            }
+                            if (resp.result && resp.result.error) { throw new Error(resp.result.error); }
+                            return resp.result;
+                        });
+                    }
+                    function error(msg) {
+                        var el = document.getElementById('priv_error');
+                        el.textContent = msg ? 'Error: ' + msg : '';
+                        el.style.display = msg ? 'block' : 'none';
+                    }
+                    function fecha(iso) {
+                        if (!iso) return '';
+                        var d = new Date(iso);
+                        return isNaN(d) ? '' : d.toLocaleString();
+                    }
+                    var OPCIONES = [
+                        ['completo', 'Guardar todo'],
+                        ['solo_metadatos', 'Solo registrar que hubo mensaje'],
+                        ['ignorar', 'No guardar']
+                    ];
+                    // Los nombres de los chats los controlan otras personas: siempre textContent, nunca innerHTML.
+                    function pintar() {
+                        var tbody = document.getElementById('priv_filas');
+                        var q = document.getElementById('priv_filtro').value.trim().toLowerCase();
+                        tbody.textContent = '';
+                        chats.forEach(function(c) {
+                            var nombre = c.nombre || c.chatId;
+                            if (q && nombre.toLowerCase().indexOf(q) === -1) return;
+                            var tr = document.createElement('tr');
+                            var td1 = document.createElement('td'); td1.textContent = nombre;
+                            if (c.fueraDeVentana) {
+                                var s = document.createElement('div'); s.className = 'small text-muted';
+                                s.textContent = 'Sin actividad en los últimos 30 días'; td1.appendChild(s);
+                            }
+                            var td2 = document.createElement('td'); td2.textContent = c.esGrupo ? 'Grupo' : 'Persona';
+                            var td3 = document.createElement('td'); td3.textContent = fecha(c.ultimoMensaje);
+                            var td4 = document.createElement('td');
+                            var sel = document.createElement('select'); sel.className = 'form-select form-select-sm';
+                            OPCIONES.forEach(function(o) {
+                                var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1];
+                                if (o[0] === c.se_guarda) op.selected = true;
+                                sel.appendChild(op);
+                            });
+                            var estado = document.createElement('span'); estado.className = 'small text-muted';
+                            sel.addEventListener('change', function() {
+                                var anterior = c.se_guarda;
+                                sel.disabled = true; estado.textContent = 'Guardando…';
+                                rpc(base + '/chat', {chat_id: c.chatId, modo: sel.value, nombre: c.nombre || '', es_grupo: !!c.esGrupo})
+                                    .then(function() { c.se_guarda = sel.value; c.politica = sel.value; estado.textContent = 'Listo'; })
+                                    .catch(function(err) { sel.value = anterior; estado.textContent = ''; error(err.message || String(err)); })
+                                    .then(function() { sel.disabled = false; });
+                            });
+                            td4.appendChild(sel); td4.appendChild(estado);
+                            tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4);
+                            tbody.appendChild(tr);
+                        });
+                    }
+                    function cargar() {
+                        var btn = document.getElementById('priv_cargar');
+                        btn.disabled = true; btn.textContent = 'Cargando…'; error('');
+                        rpc(base)
+                            .then(function(d) {
+                                chats = d.chats || [];
+                                document.getElementById('priv_modo').value = d.guardado_modo;
+                                document.getElementById('priv_resp').value = d.respuestas_modo;
+                                document.getElementById('priv_info').textContent =
+                                    (d.total_activos != null ? d.total_activos + ' chats activos' : '') + (chats.length ? '' : ' (ninguno)');
+                                document.getElementById('priv_panel').style.display = 'block';
+                                pintar();
+                            })
+                            .catch(function(err) { error(err.message || String(err)); })
+                            .then(function() { btn.disabled = false; btn.textContent = 'Actualizar lista'; });
+                    }
+                    document.getElementById('priv_cargar').addEventListener('click', cargar);
+                    document.getElementById('priv_filtro').addEventListener('input', pintar);
+                    document.getElementById('priv_modo').addEventListener('change', function() {
+                        var sel = this, nuevo = sel.value;
+                        var aviso = nuevo === 'todo'
+                            ? 'A partir de ahora se guardará todo lo nuevo de tus chats, salvo los que excluyas. ¿Continuar?'
+                            : 'A partir de ahora solo se guardarán los chats que elijas; de los demás no se guardará nada nuevo. ¿Continuar?';
+                        if (!window.confirm(aviso)) { cargar(); return; }
+                        sel.disabled = true; error('');
+                        rpc(base + '/modo', {modo: nuevo})
+                            .then(cargar)
+                            .catch(function(err) { error(err.message || String(err)); cargar(); })
+                            .then(function() { sel.disabled = false; });
+                    });
+                    document.getElementById('priv_resp').addEventListener('change', function() {
+                        var sel = this; sel.disabled = true; error('');
+                        rpc(base + '/respuestas', {modo: sel.value})
+                            .catch(function(err) { error(err.message || String(err)); cargar(); })
+                            .then(function() { sel.disabled = false; });
+                    });
+                }
+                if (document.readyState === 'loading') {
+                    document.addEventListener('DOMContentLoaded', initPrivacidad);
+                } else {
+                    initPrivacidad();
                 }
                 //]]>
             </script>
